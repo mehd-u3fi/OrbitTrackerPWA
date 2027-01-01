@@ -1,0 +1,19 @@
+{
+  "name": "OrbitTracker",
+  "short_name": "OrbitTracker",
+  "description": "Satellite and night-sky tracker: pass predictions, 3D globe, sky chart and pointing.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0d14",
+  "theme_color": "#0b0d14",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,4 +1,6 @@
-const CACHE = 'orbittracker-v4';
+// The deploy workflow stamps the commit into this name so each publish gets a
+// fresh cache and clients pick up the new files.
+const CACHE = 'orbittracker-__BUILD_VERSION__';
 
 const SHELL = [
   './',

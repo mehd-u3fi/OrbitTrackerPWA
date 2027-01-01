@@ -25,6 +25,7 @@ jobs:
         run: |
           mkdir -p dist
           cp -R index.html styles.css app.js sw.js manifest.webmanifest icon.svg .nojekyll js vendor assets dist/
+          sed -i "s/__BUILD_VERSION__/${GITHUB_SHA::7}/g" dist/sw.js
 
       - name: Upload the site
         uses: actions/upload-pages-artifact@v3

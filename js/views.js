@@ -556,6 +556,10 @@ Screens.satelliteDetail = {
     let intervalId = null;
     let loadingMetadata = false;
     let loadingObservations = true;
+    let metadataFailed = false;
+    let transmittersFailed = false;
+    let observationsFailed = false;
+    const SATNOGS_UNREACHABLE = "SatNOGS could not be reached — this copy may be running without its server.";
 
     function updateLive() {
       if (!observer) return;
@@ -662,7 +666,7 @@ Screens.satelliteDetail = {
           ${metadata.website ? `<a class="caption semibold" href="${esc(metadata.website)}" target="_blank" rel="noopener">Open mission website ↗</a>` : ''}
           <div class="tiny muted" style="margin-top:6px">SatNOGS ID ${esc(metadata.satelliteID || '—')} · updated ${esc(Fmt.age(metadata.lastFetched))}</div>`;
       } else {
-        body.innerHTML = `<div class="caption muted">${loadingMetadata ? 'Loading SatNOGS data…' : 'No SatNOGS catalogue entry is available for this object.'}</div>`;
+        body.innerHTML = `<div class="caption muted">${loadingMetadata ? 'Loading SatNOGS data…' : (metadataFailed ? SATNOGS_UNREACHABLE : 'No SatNOGS catalogue entry is available for this object.')}</div>`;
       }
     }
     async function loadMetadata(force = false) {
@@ -672,8 +676,9 @@ Screens.satelliteDetail = {
       try {
         const metadata = await fetchSatelliteMetadata(record.noradID);
         if (metadata) cacheMetadata(metadata);
+        metadataFailed = false;
       } catch {
-        // Leave the empty state in place.
+        metadataFailed = true;
       }
       loadingMetadata = false;
       renderInfo();
@@ -683,7 +688,7 @@ Screens.satelliteDetail = {
     function renderTransmitters(list) {
       const body = transmitterCard.querySelector('[data-tx-body]');
       if (!list || list.length === 0) {
-        body.innerHTML = '<div class="caption muted">No active transmitters are listed for this object in the SatNOGS database.</div>';
+        body.innerHTML = `<div class="caption muted">${transmittersFailed ? SATNOGS_UNREACHABLE : 'No active transmitters are listed for this object in the SatNOGS database.'}</div>`;
         return;
       }
       body.innerHTML = '';
@@ -714,9 +719,11 @@ Screens.satelliteDetail = {
       if (list.length === 0 || force) {
         try {
           list = await refreshTransmittersFor(record.noradID);
+          transmittersFailed = false;
           renderTransmitters(list);
         } catch {
-          // Keep the empty state; it works offline.
+          transmittersFailed = true;
+          renderTransmitters([]);
         }
       }
     }
@@ -728,7 +735,7 @@ Screens.satelliteDetail = {
       const button = observationCard.querySelector('[data-obs-all]');
       button.textContent = list.length ? `All ${list.length}` : 'View';
       if (list.length === 0) {
-        body.innerHTML = `<div class="caption muted">${loadingObservations ? 'Loading observations…' : 'No good observations recorded for this object yet.'}</div>`;
+        body.innerHTML = `<div class="caption muted">${loadingObservations ? 'Loading observations…' : (observationsFailed ? SATNOGS_UNREACHABLE : 'No good observations recorded for this object yet.')}</div>`;
         return;
       }
       const first = list[0];
@@ -747,10 +754,12 @@ Screens.satelliteDetail = {
       try {
         const list = await fetchObservations(record.noradID, 25);
         loadingObservations = false;
+        observationsFailed = false;
         renderObservations(list);
         observationCard.querySelector('[data-obs-all]').onclick = () => openObservations(list);
       } catch {
         loadingObservations = false;
+        observationsFailed = true;
         renderObservations([]);
         observationCard.querySelector('[data-obs-all]').onclick = () => openObservations([]);
       }

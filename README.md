@@ -50,6 +50,14 @@ SatNOGS API responses carry no CORS headers, so the browser reads them through `
 served by `server.js`. If the files are hosted without the server, the app falls back to requesting
 SatNOGS directly.
 
+## GitHub Pages
+
+`.github/workflows/pages.yml` publishes the static app to GitHub Pages on every push to `main`:
+it copies the app files to `dist/` (without the Dockerfile or server) and deploys that artifact.
+The published copy has no server, so SatNOGS catalogue records, transmitters and observations do
+not load there; CelesTrak resync, weather, passes, the globe, sky views, pointing and the log all
+work from the bundled seeds and static files.
+
 ## Data sources
 
 - Element sets: [CelesTrak](https://celestrak.org/NORAD/elements/) GP data (open, no key).

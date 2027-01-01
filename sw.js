@@ -1,4 +1,4 @@
-const CACHE = 'orbittracker-v2';
+const CACHE = 'orbittracker-v4';
 
 const SHELL = [
   './',
@@ -10,6 +10,7 @@ const SHELL = [
   './vendor/satellite.min.js',
   './js/format.js',
   './js/store.js',
+  './js/storage.js',
   './js/astro.js',
   './js/passes.js',
   './js/charts.js',
@@ -45,16 +46,38 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
 
-  // App shell: network first so a new deploy is picked up, cache when offline.
+  // The SatNOGS proxy is live data: let it go straight to the network.
+  if (url.pathname.startsWith('/api/')) return;
+
+  // Bundled assets and seed data: cache first, filling in on demand.
   if (url.origin === self.location.origin) {
+    const isAsset = url.pathname.startsWith('/assets/') || /[.](tle|jpg|jpeg|png|svg|ico)$/i.test(url.pathname);
+    if (isAsset) {
+      event.respondWith(
+        caches.match(request, { ignoreSearch: true }).then((cached) => cached || fetch(request).then((response) => {
+          if (response && response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        }))
+      );
+      return;
+    }
+
+    // App shell: answer from cache at once and refresh it in the background,
+    // so startup never waits on the network.
     event.respondWith(
-      fetch(request).then((response) => {
-        if (response && response.ok) {
-          const copy = response.clone();
-          caches.open(CACHE).then((cache) => cache.put(request, copy));
-        }
-        return response;
-      }).catch(() => caches.match(request, { ignoreSearch: true }))
+      caches.match(request, { ignoreSearch: true }).then((cached) => {
+        const network = fetch(request).then((response) => {
+          if (response && response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        }).catch(() => cached || Response.error());
+        return cached || network;
+      })
     );
     return;
   }

@@ -2,6 +2,7 @@
 
 import { h, Icons, esc } from './js/format.js';
 import { Store, Scheduler } from './js/store.js';
+import { initStorage, flushStorage, requestPersistentStorage, storagePersisted, storageLoaded } from './js/storage.js';
 import { seedCatalogIfNeeded, rescheduleAlerts, onOpenPass } from './js/services.js';
 import { registerCatalogScreens } from './js/views.js';
 import { registerSkyScreens } from './js/views2.js';
@@ -138,11 +139,28 @@ function renderApp() {
 
 async function boot() {
   try {
-    await seedCatalogIfNeeded();
+    await initStorage();
+  } catch (error) {
+    console.warn('storage init failed', error);
+  }
+  try {
+    // Only seed when the stored data was actually read, so a throttled read
+    // never replaces a saved catalog with the bundled seed.
+    if (storageLoaded()) await seedCatalogIfNeeded();
   } catch (error) {
     console.warn('seed failed', error);
   }
   renderApp();
+
+  // Ask the browser to keep the stored data around, without delaying startup.
+  storagePersisted().then((persisted) => {
+    if (!persisted) requestPersistentStorage();
+  }).catch(() => {});
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushStorage();
+  });
+  window.addEventListener('pagehide', () => { flushStorage(); });
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => {});

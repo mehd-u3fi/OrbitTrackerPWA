@@ -1,29 +1,20 @@
 // Local persistence for everything the app owns: catalog, stations, log,
-// groups, alert/Doppler/calendar preferences, forecasts and cached metadata.
+// groups, favorites, alert/Doppler/calendar preferences, forecasts and cached
+// metadata. Values live in memory and are written to IndexedDB (see
+// storage.js), which is durable and large enough for a full catalog.
 
-const PREFIX = 'orbittracker.';
-const mem = new Map();
+import { Storage } from './storage.js';
 
 function read(key, fallback) {
-  if (mem.has(key)) return mem.get(key);
-  try {
-    const raw = localStorage.getItem(PREFIX + key);
-    const value = raw ? JSON.parse(raw) : fallback;
-    mem.set(key, value);
-    return value;
-  } catch {
-    return fallback;
-  }
+  return Storage.get(key, fallback);
 }
 
 function write(key, value) {
-  mem.set(key, value);
-  try { localStorage.setItem(PREFIX + key, JSON.stringify(value)); } catch { /* storage full or blocked */ }
+  Storage.set(key, value);
 }
 
 function remove(key) {
-  mem.delete(key);
-  try { localStorage.removeItem(PREFIX + key); } catch { /* ignore */ }
+  Storage.remove(key);
 }
 
 export function uuid() {
@@ -43,6 +34,8 @@ export const Store = {
   set log(value) { write('log', value); },
   get groups() { return read('groups', []); },
   set groups(value) { write('groups', value); },
+  get favorites() { return read('favorites', []); },
+  set favorites(value) { write('favorites', value); },
   get metadata() { return read('metadata', {}); },
   set metadata(value) { write('metadata', value); },
   get forecasts() { return read('forecasts', {}); },
@@ -108,6 +101,16 @@ export const Store = {
     Store.satellites = all;
     return all[noradID];
   },
+  isFavorite(noradID) {
+    return Store.favorites.includes(noradID);
+  },
+  toggleFavorite(noradID) {
+    const favorites = new Set(Store.favorites);
+    if (favorites.has(noradID)) favorites.delete(noradID);
+    else favorites.add(noradID);
+    Store.favorites = [...favorites];
+    return favorites.has(noradID);
+  },
 
   // Catalog upsert, matching the iOS catalog store: insert new objects,
   // refresh known ones only when their elements or name changed.
@@ -158,7 +161,7 @@ export const Scheduler = {
 };
 
 export function resetMemoryCache() {
-  mem.clear();
+  // The storage cache is owned by storage.js; nothing to reset here.
 }
 
 export { read, write, remove };

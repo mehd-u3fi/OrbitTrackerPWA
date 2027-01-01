@@ -79,8 +79,10 @@ export async function seedCatalogIfNeeded() {
   const all = [];
   const seen = new Set();
   for (const [name, limit] of SEED_FILES) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
     try {
-      const response = await fetch(`assets/seed/${name}.tle`);
+      const response = await fetch(`assets/seed/${name}.tle`, { signal: controller.signal });
       if (!response.ok) continue;
       let entries = parseTLE(await response.text());
       if (limit) entries = entries.slice(0, limit);
@@ -91,6 +93,8 @@ export async function seedCatalogIfNeeded() {
       }
     } catch {
       // A missing seed file just leaves the catalog smaller; resync fills it.
+    } finally {
+      clearTimeout(timer);
     }
   }
   if (all.length > 0) Store.upsertEntries(all, 'Bundled');
@@ -129,30 +133,59 @@ export async function fetchCelestrak(group) {
 
 // MARK: - SatNOGS
 
-const SATNOGS_DB = 'https://db.satnogs.org/api';
-const SATNOGS_NETWORK = 'https://network.satnogs.org/api';
-
-async function getText(url) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`SatNOGS answered with status ${response.status}. Try again later.`);
-  return response.text();
+// SatNOGS API responses carry no CORS headers, so the browser reads them
+// through the app's own /api/satnogs proxy and falls back to a direct request
+// when the files are hosted without the server.
+async function satnogsText(source, path, params = {}) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
+  }
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  const host = source === 'network' ? 'network.satnogs.org' : 'db.satnogs.org';
+  const candidates = [
+    `api/satnogs/${source}/${path}${suffix}`,
+    `https://${host}/api/${path}${suffix}`
+  ];
+  let failure = null;
+  for (const url of candidates) {
+    const viaProxy = url.startsWith('api/');
+    try {
+      const response = await fetch(url, { headers: { Accept: 'application/json, text/plain, */*' } });
+      if (!response.ok) {
+        failure = new Error(`SatNOGS answered with status ${response.status}. Try again later.`);
+        if (viaProxy && (response.status === 404 || response.status === 405)) continue;
+        throw failure;
+      }
+      const text = await response.text();
+      const type = response.headers.get('content-type') || '';
+      if (viaProxy && (type.includes('text/html') || text.trim().startsWith('<'))) continue;
+      return text;
+    } catch (error) {
+      failure = error;
+    }
+  }
+  throw failure || new Error('SatNOGS could not be reached. Try again later.');
 }
 
-async function getJson(url) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`SatNOGS answered with status ${response.status}. Try again later.`);
-  return response.json();
+async function satnogsJson(source, path, params = {}) {
+  const text = await satnogsText(source, path, params);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error('SatNOGS returned a response that could not be read.');
+  }
 }
 
 export async function fetchSatNOGSOrbital() {
-  const text = await getText(`${SATNOGS_DB}/orbital/?format=3le`);
+  const text = await satnogsText('db', 'orbital/', { format: '3le' });
   const entries = parseTLE(text);
   if (entries.length === 0) throw new Error('SatNOGS returned no orbital records.');
   return entries;
 }
 
 export async function fetchSatNOGSSatellites() {
-  const list = await getJson(`${SATNOGS_DB}/satellites/?in_orbit=true`);
+  const list = await satnogsJson('db', 'satellites/', { in_orbit: 'true', format: 'json' });
   if (!Array.isArray(list) || list.length === 0) throw new Error('SatNOGS returned no orbital records.');
   return list;
 }
@@ -174,7 +207,7 @@ function metadataFromDto(dto) {
 }
 
 export async function fetchSatelliteMetadata(noradID) {
-  const list = await getJson(`${SATNOGS_DB}/satellites/?norad_cat_id=${encodeURIComponent(noradID)}`);
+  const list = await satnogsJson('db', 'satellites/', { norad_cat_id: noradID, format: 'json' });
   if (!Array.isArray(list) || list.length === 0) return null;
   return metadataFromDto(list[0]);
 }
@@ -188,7 +221,7 @@ export function cacheMetadata(metadata) {
 
 export async function fetchOrbitalByNorad(noradID) {
   try {
-    const text = await getText(`${SATNOGS_DB}/orbital/?norad_cat_id=${encodeURIComponent(noradID)}&format=3le`);
+    const text = await satnogsText('db', 'orbital/', { norad_cat_id: noradID, format: '3le' });
     const entries = parseTLE(text);
     if (entries.length > 0) return entries[0];
   } catch {
@@ -219,15 +252,17 @@ export async function syncCompleteCatalog(progress) {
   }
 
   progress?.('Fetching SatNOGS orbital data…');
-  try {
-    const satnogs = await fetchSatNOGSOrbital();
-    sourcesSucceeded += 1;
-    progress?.('Storing SatNOGS objects…');
-    const satnogsSummary = Store.upsertEntries(satnogs, 'SatNOGS');
-    added += satnogsSummary.added;
-    updated += satnogsSummary.updated;
-  } catch {
-    // SatNOGS is optional when CelesTrak answered.
+  if (sourcesSucceeded === 0) {
+    try {
+      const satnogs = await fetchSatNOGSOrbital();
+      sourcesSucceeded += 1;
+      progress?.('Storing SatNOGS objects…');
+      const satnogsSummary = Store.upsertEntries(satnogs, 'SatNOGS');
+      added += satnogsSummary.added;
+      updated += satnogsSummary.updated;
+    } catch {
+      // Reported below when no source answered.
+    }
   }
 
   if (sourcesSucceeded === 0) throw new Error('The catalog could not be synced from CelesTrak or SatNOGS.');
@@ -282,7 +317,7 @@ export function transmittersFor(noradID) {
 }
 
 export async function refreshTransmittersFor(noradID) {
-  const list = await getJson(`${SATNOGS_DB}/transmitters/?satellite__norad_cat_id=${encodeURIComponent(noradID)}&status=active`);
+  const list = await satnogsJson('db', 'transmitters/', { satellite__norad_cat_id: noradID, status: 'active', format: 'json' });
   const mapped = (Array.isArray(list) ? list : []).map(mapTransmitter).filter(Boolean);
   mapped.sort((a, b) => (transmitterFrequency(a) ?? 0) - (transmitterFrequency(b) ?? 0));
   const current = Store.transmitters;
@@ -295,7 +330,7 @@ export async function refreshTransmittersFor(noradID) {
 export async function refreshAllTransmitters() {
   const cached = Store.transmitters;
   if (cached.savedAt && Date.now() - cached.savedAt < 7 * 86400000 && Object.keys(cached.bySatellite).length > 0) return;
-  const list = await getJson(`${SATNOGS_DB}/transmitters/?status=active`);
+  const list = await satnogsJson('db', 'transmitters/', { status: 'active', format: 'json' });
   const bySatellite = {};
   for (const dto of Array.isArray(list) ? list : []) {
     const t = mapTransmitter(dto);
@@ -338,7 +373,7 @@ export function frequencyFromSearchText(text) {
 // MARK: - Observations
 
 export async function fetchObservations(noradID, limit = 25) {
-  const list = await getJson(`${SATNOGS_NETWORK}/observations/?norad_cat_id=${encodeURIComponent(noradID)}&status=good`);
+  const list = await satnogsJson('network', 'observations/', { norad_cat_id: noradID, status: 'good', format: 'json' });
   if (!Array.isArray(list)) return [];
   return list.slice(0, limit).map((raw) => ({
     id: raw.id,
@@ -497,7 +532,10 @@ export function rescheduleAlerts() {
   if (!station) return;
   const settings = Store.alerts;
   let sources;
-  if (settings.alertGroupID) {
+  if (settings.alertGroupID === '__mine__') {
+    const favorites = new Set(Store.favorites);
+    sources = Store.satelliteList().filter((s) => favorites.has(s.noradID));
+  } else if (settings.alertGroupID) {
     const group = Store.groups.find((g) => g.id === settings.alertGroupID);
     const members = new Set(group?.memberIDs || []);
     sources = Store.satelliteList().filter((s) => members.has(s.noradID));
@@ -613,6 +651,7 @@ export function makeBackup() {
     stations: Store.stations,
     logEntries: Store.log,
     tracked,
+    saved: Store.favorites,
     groups: Store.groups,
     alerts: Store.alerts,
     calendar: { calendarIdentifier: Store.calendarPrefs.calendarIdentifier, alarmEnabled: Store.calendarPrefs.alarmEnabled, alarmLeadMinutes: Store.calendarPrefs.alarmLeadMinutes },
@@ -714,6 +753,15 @@ export function restoreBackup(backup, mode) {
     }
   }
   Store.groups = Array.from(groupById.values());
+
+  // My list (saved favorites)
+  if (Array.isArray(backup.saved)) {
+    if (mode === 'replace') {
+      Store.favorites = backup.saved.filter((id) => typeof id === 'string');
+    } else {
+      Store.favorites = [...new Set([...Store.favorites, ...backup.saved.filter((id) => typeof id === 'string')])];
+    }
+  }
 
   if (backup.alerts) {
     Store.alerts = {

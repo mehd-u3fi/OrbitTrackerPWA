@@ -21,6 +21,7 @@ import {
 } from './services.js';
 import { drawPolarPlot } from './charts.js';
 import { GlobeRenderer, PointBatch, M4 } from './globe.js';
+import { storageKind, storagePersisted, requestPersistentStorage, storageEstimate, flushStorage } from './storage.js';
 
 const EARTH_RADIUS_KM = 6371;
 
@@ -1764,11 +1765,26 @@ Screens.stationEditor = {
     const defaultCard = h('<div class="card"><div class="field-row"><label>Default station</label><span data-default></span></div></div>');
     defaultCard.querySelector('[data-default]').appendChild(defaultInput);
     const locateButton = h('<button class="btn block">Use my current location</button>');
+    const mapButton = h(`<button class="btn block">${Icons.map}<span>Choose on map</span></button>`);
     const saveButton = h('<button class="btn primary block">Save</button>');
     const deleteButton = existing ? h('<button class="btn danger block">Delete station</button>') : null;
 
-    content.append(nameCard, positionCard, locateButton, defaultCard, errorEl, saveButton);
+    content.append(nameCard, positionCard, mapButton, locateButton, defaultCard, errorEl, saveButton);
     if (deleteButton) content.appendChild(deleteButton);
+
+    mapButton.addEventListener('click', () => {
+      const startLat = parse(latInput.value);
+      const startLon = parse(lonInput.value);
+      const fallbackStation = Store.defaultStation();
+      const initial = Number.isFinite(startLat) && Number.isFinite(startLon)
+        ? { latitude: startLat, longitude: startLon }
+        : (fallbackStation ? { latitude: fallbackStation.latitude, longitude: fallbackStation.longitude } : null);
+      openMapPicker(initial, (point) => {
+        latInput.value = point.latitude.toFixed(5);
+        lonInput.value = point.longitude.toFixed(5);
+        if (!nameInput.value.trim()) nameInput.value = 'Picked on map';
+      });
+    });
 
     locateButton.addEventListener('click', async () => {
       try {
@@ -1977,6 +1993,180 @@ Screens.stationCompare = {
   }
 };
 
+// MARK: - Map picker
+
+function openMapPicker(initial, onPick) {
+  const TILE = 256;
+  const MAX_LAT = 85.05112878;
+  const clampLat = (lat) => Math.max(-MAX_LAT, Math.min(MAX_LAT, lat));
+  const normalizeLon = (lon) => ((((lon + 180) % 360) + 360) % 360) - 180;
+  const clampZoom = (z) => Math.max(2, Math.min(19, z));
+
+  const hasInitial = initial && Number.isFinite(initial.latitude) && Number.isFinite(initial.longitude);
+  let center = hasInitial
+    ? { latitude: clampLat(initial.latitude), longitude: normalizeLon(initial.longitude) }
+    : { latitude: 25, longitude: 0 };
+  let zoom = hasInitial ? 13 : 2;
+
+  const latLonToWorld = (lat, lon, z) => {
+    const scale = TILE * 2 ** z;
+    const clamped = clampLat(lat);
+    const x = ((lon + 180) / 360) * scale;
+    const sin = Math.sin(clamped * Math.PI / 180);
+    const y = (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * scale;
+    return { x, y };
+  };
+  const worldToLatLon = (x, y, z) => {
+    const scale = TILE * 2 ** z;
+    const lon = (x / scale) * 360 - 180;
+    const n = Math.PI - 2 * Math.PI * (y / scale);
+    const lat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+    return { lat, lon };
+  };
+
+  const body = h(`<div>
+    <div class="map-wrap" data-map>
+      <div class="map-tiles" data-tiles></div>
+      <div class="map-crosshair"></div>
+      <div class="map-controls">
+        <button class="btn small" data-zoom-in aria-label="Zoom in" style="width:36px;height:36px;padding:0">+</button>
+        <button class="btn small" data-zoom-out aria-label="Zoom out" style="width:36px;height:36px;padding:0">−</button>
+      </div>
+      <div class="map-attrib">© OpenStreetMap contributors</div>
+    </div>
+    <div class="card" style="margin-top:10px;padding:10px 12px">
+      <div class="row between">
+        <div>
+          <div class="tiny muted">Picked point</div>
+          <div class="caption semibold mono" data-coords></div>
+        </div>
+        <button class="btn small" data-locate>My location</button>
+      </div>
+    </div>
+    <button class="btn primary block" data-use style="margin-top:10px">Use this point</button>
+    <div class="caption muted" style="margin-top:8px">Drag the map to move the pin, pinch or use + / − to zoom, then tap “Use this point”.</div>
+  </div>`);
+
+  const mapEl = body.querySelector('[data-map]');
+  const tilesEl = body.querySelector('[data-tiles]');
+  const coordsEl = body.querySelector('[data-coords]');
+  const locateButton = body.querySelector('[data-locate]');
+
+  function render() {
+    const width = mapEl.clientWidth || 330;
+    const height = mapEl.clientHeight || 340;
+    const world = latLonToWorld(center.latitude, center.longitude, zoom);
+    const left = world.x - width / 2;
+    const top = world.y - height / 2;
+    const minTileX = Math.floor(left / TILE);
+    const maxTileX = Math.floor((left + width) / TILE);
+    const minTileY = Math.floor(top / TILE);
+    const maxTileY = Math.floor((top + height) / TILE);
+    const tileCount = 2 ** zoom;
+    const fragment = document.createDocumentFragment();
+    for (let ty = minTileY; ty <= maxTileY; ty += 1) {
+      if (ty < 0 || ty >= tileCount) continue;
+      for (let tx = minTileX; tx <= maxTileX; tx += 1) {
+        const wrappedX = ((tx % tileCount) + tileCount) % tileCount;
+        const image = document.createElement('img');
+        image.className = 'map-tile';
+        image.alt = '';
+        image.draggable = false;
+        image.src = `https://tile.openstreetmap.org/${zoom}/${wrappedX}/${ty}.png`;
+        image.style.left = `${Math.round(tx * TILE - left)}px`;
+        image.style.top = `${Math.round(ty * TILE - top)}px`;
+        fragment.appendChild(image);
+      }
+    }
+    tilesEl.replaceChildren(fragment);
+    coordsEl.textContent = Fmt.coordinates(center.latitude, center.longitude);
+  }
+
+  const pointers = new Map();
+  let lastPinch = 0;
+
+  mapEl.addEventListener('pointerdown', (event) => {
+    mapEl.setPointerCapture?.(event.pointerId);
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      lastPinch = Math.hypot(a.x - b.x, a.y - b.y);
+    }
+  });
+  mapEl.addEventListener('pointermove', (event) => {
+    const previous = pointers.get(event.pointerId);
+    if (!previous) return;
+    const current = { x: event.clientX, y: event.clientY };
+    pointers.set(event.pointerId, current);
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const distance = Math.hypot(a.x - b.x, a.y - b.y);
+      if (lastPinch > 0) {
+        const steps = Math.log2(distance / lastPinch);
+        if (Math.abs(steps) >= 0.2) {
+          zoom = clampZoom(zoom + Math.round(steps));
+          lastPinch = distance;
+          render();
+        }
+      }
+      return;
+    }
+    const dx = current.x - previous.x;
+    const dy = current.y - previous.y;
+    if (dx === 0 && dy === 0) return;
+    const world = latLonToWorld(center.latitude, center.longitude, zoom);
+    const moved = worldToLatLon(world.x - dx, world.y - dy, zoom);
+    center = { latitude: clampLat(moved.lat), longitude: normalizeLon(moved.lon) };
+    render();
+  });
+  const endPointer = (event) => {
+    pointers.delete(event.pointerId);
+    lastPinch = 0;
+  };
+  mapEl.addEventListener('pointerup', endPointer);
+  mapEl.addEventListener('pointercancel', endPointer);
+  mapEl.addEventListener('wheel', (event) => {
+    event.preventDefault();
+    zoom = clampZoom(zoom + (event.deltaY < 0 ? 1 : -1));
+    render();
+  }, { passive: false });
+
+  body.querySelector('[data-zoom-in]').addEventListener('click', () => {
+    zoom = clampZoom(zoom + 1);
+    render();
+  });
+  body.querySelector('[data-zoom-out]').addEventListener('click', () => {
+    zoom = clampZoom(zoom - 1);
+    render();
+  });
+
+  locateButton.addEventListener('click', async () => {
+    locateButton.disabled = true;
+    locateButton.textContent = 'Locating…';
+    try {
+      const position = await currentLocation();
+      center = { latitude: clampLat(position.latitude), longitude: normalizeLon(position.longitude) };
+      zoom = Math.max(zoom, 13);
+      render();
+    } catch (error) {
+      toast(error.message || 'Your location could not be determined right now.');
+    } finally {
+      locateButton.disabled = false;
+      locateButton.textContent = 'My location';
+    }
+  });
+
+  let close = null;
+  body.querySelector('[data-use]').addEventListener('click', () => {
+    close?.();
+    onPick({ latitude: center.latitude, longitude: center.longitude });
+  });
+
+  close = openSheet({ title: 'Choose on map', body });
+  render();
+  requestAnimationFrame(render);
+}
+
 // MARK: - Backup
 
 Screens.backup = {
@@ -1984,11 +2174,19 @@ Screens.backup = {
   build(content, params, ctx) {
     const stations = Store.stations.length;
     const entries = Store.log.length;
+    const saved = Store.favorites.length;
     const tracked = Store.satelliteList().filter((s) => s.isTracked).length;
+
+    const storageCard = h(`<div class="card">
+      <div class="row" style="gap:8px"><span class="accent">${Icons.save}</span><span class="semibold">Storage on this device</span></div>
+      <div class="caption muted" data-storage-status style="margin-top:6px">Checking…</div>
+      <div class="tiny muted mono" data-storage-usage style="margin-top:4px"></div>
+      <button class="btn outline block" data-persist style="margin-top:12px">Keep data on this device</button>
+    </div>`);
 
     const backupCard = h(`<div class="card">
       <div class="row" style="gap:8px"><span class="accent">${Icons.share}</span><span class="semibold">Back up</span></div>
-      <div class="caption muted" style="margin-top:6px">Ground stations, the sighting log, tracked satellites, alert settings, the export calendar and Doppler frequency choices, in one JSON file. Element sets are left out — they resync from CelesTrak and SatNOGS.</div>
+      <div class="caption muted" style="margin-top:6px">Ground stations, My list, the sighting log, tracked satellites, alert settings, the export calendar and Doppler frequency choices, in one JSON file. Element sets are left out — they resync from CelesTrak and SatNOGS.</div>
       <button class="btn primary block" style="margin-top:12px" data-backup>Create backup</button>
     </div>`);
     const fileInput = h('<input type="file" accept="application/json,.json" style="display:none">');
@@ -1997,8 +2195,38 @@ Screens.backup = {
       <div class="caption muted" style="margin-top:6px">Choose a backup file to merge with what is on this device or replace it. Element sets are never replaced.</div>
       <button class="btn outline block" style="margin-top:12px" data-restore>Choose file…</button>
     </div>`);
-    const footer = h(`<div class="caption muted mono">Backup format version 1<br>${stations} ${stations === 1 ? 'station' : 'stations'} · ${entries} log ${entries === 1 ? 'entry' : 'entries'} · ${tracked} tracked ${tracked === 1 ? 'satellite' : 'satellites'}</div>`);
-    content.append(backupCard, restoreCard, fileInput, footer);
+    const footer = h(`<div class="caption muted mono">Backup format version 1<br>${stations} ${stations === 1 ? 'station' : 'stations'} · ${entries} log ${entries === 1 ? 'entry' : 'entries'} · ${saved} in My list · ${tracked} tracked ${tracked === 1 ? 'satellite' : 'satellites'}</div>`);
+    content.append(storageCard, backupCard, restoreCard, fileInput, footer);
+
+    const storageStatus = storageCard.querySelector('[data-storage-status]');
+    const storageUsage = storageCard.querySelector('[data-storage-usage]');
+    const persistButton = storageCard.querySelector('[data-persist]');
+
+    async function refreshStorageCard() {
+      const persisted = await storagePersisted();
+      const kind = storageKind();
+      storageStatus.innerHTML = persisted
+        ? `✓ Persistent storage is on. Changes you save are kept by the browser in ${esc(kind)} and won't be cleared to make room for other data.`
+        : `Changes you save are stored in ${esc(kind)} on this device. Storage is best-effort until it is made persistent — the browser may clear it if space runs low.`;
+      persistButton.style.display = persisted ? 'none' : '';
+      const estimate = await storageEstimate();
+      if (estimate && estimate.usage != null) {
+        storageUsage.textContent = `${(estimate.usage / 1048576).toFixed(1)} MB used on this device`;
+      }
+    }
+
+    persistButton.addEventListener('click', async () => {
+      persistButton.disabled = true;
+      const granted = await requestPersistentStorage();
+      flushStorage();
+      persistButton.disabled = false;
+      await refreshStorageCard();
+      toast(granted
+        ? 'Persistent storage is on'
+        : 'The browser kept storage best-effort. Adding the app to your Home Screen helps protect it.');
+    });
+    flushStorage();
+    refreshStorageCard();
 
     backupCard.querySelector('[data-backup]').addEventListener('click', () => {
       const backup = makeBackup();

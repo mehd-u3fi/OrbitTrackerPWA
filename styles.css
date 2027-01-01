@@ -114,6 +114,43 @@ a { color: var(--accent); }
 .list-row:last-child { border-bottom: 0; }
 .list-row:active { background: rgba(255, 255, 255, 0.03); }
 .list-row .chev { color: var(--muted); font-size: 16px; }
+.list-row.row-split { padding: 0; gap: 0; }
+.row-main {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px;
+  padding: 11px 4px 11px 14px; text-align: left; color: inherit; background: none; border: 0;
+}
+.row-star {
+  flex: none; padding: 10px 14px; font-size: 19px; line-height: 1; color: var(--muted);
+  background: none; border: 0;
+}
+.row-star.on { color: var(--warm); }
+
+/* Map picker */
+.map-wrap {
+  position: relative; height: 340px; border-radius: 14px; overflow: hidden;
+  background: #0e121b; border: 1px solid var(--stroke); touch-action: none; cursor: grab;
+}
+.map-tiles { position: absolute; inset: 0; }
+.map-tile {
+  position: absolute; width: 256px; height: 256px; user-select: none;
+  pointer-events: none; -webkit-user-drag: none;
+}
+.map-crosshair {
+  position: absolute; left: 50%; top: 50%; width: 26px; height: 26px; margin: -13px 0 0 -13px;
+  border-radius: 50%; border: 2px solid var(--accent); pointer-events: none;
+  box-shadow: 0 0 0 1px rgba(0,0,0,0.55), 0 2px 8px rgba(0,0,0,0.5);
+}
+.map-crosshair::after {
+  content: ''; position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px;
+  border-radius: 50%; background: var(--accent);
+}
+.map-controls {
+  position: absolute; right: 8px; top: 8px; display: flex; flex-direction: column; gap: 6px;
+}
+.map-attrib {
+  position: absolute; left: 6px; bottom: 4px; font-size: 9px; color: rgba(255,255,255,0.72);
+  background: rgba(0,0,0,0.45); padding: 1px 5px; border-radius: 4px; pointer-events: none;
+}
 
 .section-title { font-size: 12px; color: var(--muted); padding: 2px 2px 0; }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; padding: 6px 2px 0; }

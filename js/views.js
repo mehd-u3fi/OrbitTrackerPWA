@@ -80,6 +80,7 @@ function polarCard(title, caption, canvasHtml) {
 
 const catalogState = {
   search: '',
+  filterSaved: false,
   filterTracked: false,
   filterAbove: false,
   filterWithTransmitters: false,
@@ -142,6 +143,10 @@ Screens.satellites = {
         const needle = catalogState.search.trim().toLowerCase();
         records = records.filter((record) => record.name.toLowerCase().includes(needle) || record.noradID.toLowerCase().includes(needle));
       }
+      if (catalogState.filterSaved) {
+        const favorites = new Set(Store.favorites);
+        records = records.filter((record) => favorites.has(record.noradID));
+      }
       if (catalogState.filterTracked) records = records.filter((record) => record.isTracked);
       if (catalogState.filterAbove) records = records.filter((record) => (liveStates.get(record.noradID)?.elevation ?? -90) > 0);
       if (catalogState.filterWithTransmitters) records = records.filter((record) => transmittersFor(record.noradID).length > 0);
@@ -189,7 +194,13 @@ Screens.satellites = {
         chip.addEventListener('click', handler);
         chips.appendChild(chip);
       };
-      makeChip('Tracked', catalogState.filterTracked, () => { catalogState.filterTracked = !catalogState.filterTracked; renderChips(); renderList(); }, '🔔 ');
+      const savedCount = Store.favorites.length;
+      makeChip(`My list${savedCount ? ` (${savedCount})` : ''}`, catalogState.filterSaved, () => {
+        catalogState.filterSaved = !catalogState.filterSaved;
+        renderChips();
+        renderList();
+      }, '★ ');
+      makeChip('Alerts', catalogState.filterTracked, () => { catalogState.filterTracked = !catalogState.filterTracked; renderChips(); renderList(); }, '🔔 ');
       makeChip('Above horizon', catalogState.filterAbove, () => { catalogState.filterAbove = !catalogState.filterAbove; renderChips(); renderList(); });
       makeChip('Has transmitters', catalogState.filterWithTransmitters, () => {
         catalogState.filterWithTransmitters = !catalogState.filterWithTransmitters;
@@ -219,20 +230,35 @@ Screens.satellites = {
     function renderRow(record) {
       const freq = frequencyQuery();
       const match = freq ? frequencySearchMatches(freq)[record.noradID] : null;
+      const isFavorite = Store.isFavorite(record.noradID);
       const subtitle = match && transmitterFrequency(match)
         ? `${Fmt.megahertz(transmitterFrequency(match))} · ${match.mode || match.type.toLowerCase()}`
         : `${record.noradID} · ${record.source}`;
-      const row = h(`<button class="list-row" data-norad="${esc(record.noradID)}">
-        <div class="grow">
-          <div class="row" style="gap:5px"><span class="semibold ellipsis" style="font-size:14px">${esc(record.name)}</span>${record.isTracked ? '<span class="accent" style="font-size:11px">🔔</span>' : ''}</div>
-          <div class="tiny muted ellipsis mono" data-subtitle style="${match ? 'color:var(--accent)' : ''}">${esc(subtitle)}</div>
-        </div>
-        <div style="text-align:right">
-          <div class="mono" data-elev style="font-size:14px">—</div>
-          <div class="tiny muted mono" data-horizon></div>
-        </div>
-      </button>`);
-      row.addEventListener('click', () => ctx.push('satelliteDetail', { noradID: record.noradID }));
+      const row = h(`<div class="list-row row-split" data-row="${esc(record.noradID)}">
+        <button class="row-main" data-norad="${esc(record.noradID)}">
+          <span class="grow" style="min-width:0">
+            <span class="row" style="gap:5px"><span class="semibold ellipsis" style="font-size:14px">${esc(record.name)}</span>${record.isTracked ? '<span class="accent" style="font-size:11px">🔔</span>' : ''}</span>
+            <span class="tiny muted ellipsis mono" data-subtitle style="display:block;${match ? 'color:var(--accent)' : ''}">${esc(subtitle)}</span>
+          </span>
+          <span style="text-align:right">
+            <span class="mono" data-elev style="display:block;font-size:14px">—</span>
+            <span class="tiny muted mono" data-horizon style="display:block"></span>
+          </span>
+        </button>
+        <button class="row-star ${isFavorite ? 'on' : ''}" data-star aria-label="${isFavorite ? 'Remove from My list' : 'Save to My list'}">${isFavorite ? '★' : '☆'}</button>
+      </div>`);
+      row.querySelector('[data-norad]').addEventListener('click', () => ctx.push('satelliteDetail', { noradID: record.noradID }));
+      row.querySelector('[data-star]').addEventListener('click', (event) => {
+        event.stopPropagation();
+        const nowFavorite = Store.toggleFavorite(record.noradID);
+        const button = event.currentTarget;
+        button.classList.toggle('on', nowFavorite);
+        button.textContent = nowFavorite ? '★' : '☆';
+        button.setAttribute('aria-label', nowFavorite ? 'Remove from My list' : 'Save to My list');
+        renderChips();
+        if (catalogState.filterSaved) renderList();
+        toast(nowFavorite ? `${record.name} saved to My list` : `${record.name} removed from My list`);
+      });
       return row;
     }
 
@@ -247,7 +273,7 @@ Screens.satellites = {
       }
       const freq = frequencyQuery();
       const countText = freq ? `${items.length} objects near ${Fmt.megahertz(freq)}` : `${items.length} objects`;
-      const filtered = catalogState.filterTracked || catalogState.filterAbove || catalogState.filterWithTransmitters || selectedGroupMembers() !== null;
+      const filtered = catalogState.filterSaved || catalogState.filterTracked || catalogState.filterAbove || catalogState.filterWithTransmitters || selectedGroupMembers() !== null;
       const lastSync = Store.lastSync;
       meta.querySelector('[data-count]').textContent = `${countText}${filtered ? ' · filtered' : ''}${lastSync ? ` · synced ${Fmt.shortTime(lastSync)}` : ''}`;
       meta.querySelector('[data-sort]').textContent = `⇅ ${SORT_TITLES[catalogState.sort][1]}`;
@@ -260,6 +286,8 @@ Screens.satellites = {
           empty.textContent = `No object carries an active transmitter near ${Fmt.megahertz(freq)}.`;
         } else if (Store.satelliteList().length === 0) {
           empty.textContent = 'The catalog is empty. Resync from CelesTrak or add element data by hand.';
+        } else if (catalogState.filterSaved && Store.favorites.length === 0 && !catalogState.search) {
+          empty.textContent = 'Your list is empty — tap ☆ on any satellite to save it here.';
         } else if (filtered) {
           empty.textContent = catalogState.search ? `Nothing matches “${catalogState.search}” with the active filters.` : 'No objects match the active filters.';
         } else {
@@ -468,6 +496,27 @@ Screens.satelliteDetail = {
       <div class="caption muted mono" style="margin-top:8px" data-live-subpoint>${station ? '' : 'Choose a default ground station to see azimuth and elevation.'}</div>
     </div>`);
 
+    const saveButton = h(`<button class="list-row row-split" style="border-radius:var(--radius);border:1px solid var(--stroke);background:var(--surface);padding:0">
+      <span class="row-main" style="padding:12px 14px">
+        <span class="row-star" data-save-star style="padding:0;font-size:20px"></span>
+        <span class="grow semibold" data-save-label style="font-size:14px"></span>
+      </span>
+    </button>`);
+
+    function renderSaveButton() {
+      const saved = Store.isFavorite(record.noradID);
+      saveButton.querySelector('[data-save-star]').textContent = saved ? '★' : '☆';
+      saveButton.querySelector('[data-save-star]').style.color = saved ? 'var(--warm)' : 'var(--muted)';
+      saveButton.querySelector('[data-save-label]').textContent = saved ? 'Saved in My list — tap to remove' : 'Save to My list';
+      saveButton.querySelector('[data-save-label]').style.color = saved ? 'var(--accent)' : '';
+    }
+    saveButton.addEventListener('click', () => {
+      const saved = Store.toggleFavorite(record.noradID);
+      renderSaveButton();
+      toast(saved ? `${record.name} saved to My list` : `${record.name} removed from My list`);
+    });
+    renderSaveButton();
+
     const skyCanvas = h('<canvas></canvas>');
     const legend = h('<div class="row" style="gap:16px"></div>');
     const skyCaption = h('<span class="caption muted mono"></span>');
@@ -498,7 +547,7 @@ Screens.satelliteDetail = {
       <div data-passes-body></div>
     </div>`);
 
-    content.append(liveCard, skyCard, infoCard, transmitterCard, observationCard, passesCard);
+    content.append(liveCard, saveButton, skyCard, infoCard, transmitterCard, observationCard, passesCard);
 
     let live = null;
     let passes = [];
@@ -1451,11 +1500,12 @@ Screens.alerts = {
     }
 
     const sourceRow = h(`<div class="field-row"><label>Alert for</label><select data-source>
-      <option value="">Tracked satellites</option>
+      <option value="" ${!settings.alertGroupID ? 'selected' : ''}>Tracked satellites</option>
+      <option value="__mine__" ${settings.alertGroupID === '__mine__' ? 'selected' : ''}>★ My list</option>
       ${Store.groups.map((group) => `<option value="${esc(group.id)}" ${settings.alertGroupID === group.id ? 'selected' : ''}>${esc(group.name)}</option>`).join('')}
     </select></div>`);
     const sourceCard = h('<div class="card"></div>');
-    sourceCard.append(h('<div class="tiny muted semibold">ALERTS COVER</div>'), sourceRow, h('<div class="caption muted" style="margin-top:6px">Pass alerts are scheduled for the tracked satellites, or for every satellite in a chosen group.</div>'));
+    sourceCard.append(h('<div class="tiny muted semibold">ALERTS COVER</div>'), sourceRow, h('<div class="caption muted" style="margin-top:6px">Pass alerts are scheduled for the tracked satellites, your My list, or every satellite in a chosen group.</div>'));
 
     const timingCard = h(`<div class="card">
       <div class="tiny muted semibold" style="margin-bottom:4px">ALERT TIMING</div>
@@ -1677,7 +1727,7 @@ Screens.weekPlan = {
   title: 'This week',
   build(content, params, ctx) {
     const station = stationOrNull();
-    let sourceGroupID = null;
+    let sourceKey = 'tracked';
     let darkOnly = false;
     let passes = [];
     let forecast = null;
@@ -1703,24 +1753,47 @@ Screens.weekPlan = {
     content.append(summaryCard, body, legend);
 
     function sourceRecords() {
-      if (!sourceGroupID) return Store.satelliteList().filter((s) => s.isTracked);
-      const group = Store.groups.find((g) => g.id === sourceGroupID);
+      const records = Store.satelliteList();
+      if (sourceKey === 'tracked') return records.filter((s) => s.isTracked);
+      if (sourceKey === 'mine') {
+        const favorites = new Set(Store.favorites);
+        return records.filter((s) => favorites.has(s.noradID));
+      }
+      const group = Store.groups.find((g) => g.id === sourceKey);
       const members = new Set(group?.memberIDs || []);
-      return Store.satelliteList().filter((s) => members.has(s.noradID));
+      return records.filter((s) => members.has(s.noradID));
+    }
+
+    function sourceGroup() {
+      return sourceKey === 'tracked' || sourceKey === 'mine' ? null : (Store.groups.find((g) => g.id === sourceKey) || null);
+    }
+
+    function sourceTitle() {
+      if (sourceKey === 'tracked') return 'Tracked satellites';
+      if (sourceKey === 'mine') return 'My list';
+      return sourceGroup()?.name || 'Tracked satellites';
+    }
+
+    function sourceEmptyNotice() {
+      if (sourceKey === 'mine') return 'Save satellites to My list (tap ☆ on any object) to plan their passes.';
+      const group = sourceGroup();
+      if (group) return `Add satellites to ${group.name} to plan their passes.`;
+      return 'Mark satellites as tracked to plan their passes.';
     }
 
     function renderSummary() {
-      const group = sourceGroupID ? Store.groups.find((g) => g.id === sourceGroupID) : null;
-      sourceButton.innerHTML = `${group ? Icons.folder : '🔔'} ${esc(group?.name || 'Tracked satellites')} ⇅`;
-      sourceButton.style.color = group ? groupColor(group) : 'var(--accent)';
+      const group = sourceGroup();
+      const icon = sourceKey === 'mine' ? '★' : (group ? Icons.folder : '🔔');
+      sourceButton.innerHTML = `${icon} ${esc(sourceTitle())} ⇅`;
+      sourceButton.style.color = sourceKey === 'mine' ? 'var(--warm)' : (group ? groupColor(group) : 'var(--accent)');
       const records = sourceRecords();
       const visible = darkOnly ? passes.filter((p) => p.isSunlitPass) : passes;
       if (records.length === 0) {
-        summaryText.textContent = group ? `Add satellites to ${group.name} to plan their passes.` : 'Mark satellites as tracked to plan their passes.';
+        summaryText.textContent = sourceEmptyNotice();
       } else if (visible.length === 0) {
         summaryText.textContent = darkOnly
           ? 'No sunlit passes in darkness in the next 7 days.'
-          : `No passes of ${group ? group.name : 'tracked satellites'} in the next 7 days.`;
+          : `No passes of ${sourceKey === 'tracked' ? 'tracked satellites' : sourceTitle()} in the next 7 days.`;
       } else {
         const best = visible.reduce((a, b) => (b.maxElevation > a.maxElevation ? b : a));
         summaryText.textContent = `${visible.length} ${visible.length === 1 ? 'pass' : 'passes'} in the next 7 days · best: ${best.satelliteName} ${Fmt.wholeDegrees(best.maxElevation)} on ${Fmt.day(best.aos)}`;
@@ -1734,7 +1807,7 @@ Screens.weekPlan = {
         return;
       }
       if (sourceRecords().length === 0) {
-        body.appendChild(h(`<div class="caption muted" style="padding-top:12px">${sourceGroupID ? 'Add satellites to this group to plan their passes.' : 'Mark satellites as tracked to plan their passes.'}</div>`));
+        body.appendChild(h(`<div class="caption muted" style="padding-top:12px">${esc(sourceEmptyNotice())}</div>`));
         return;
       }
       if (isLoading) {
@@ -1797,13 +1870,12 @@ Screens.weekPlan = {
     }
 
     sourceButton.addEventListener('click', () => {
-      const items = [{
-        title: 'Tracked satellites',
-        checked: sourceGroupID == null,
-        handler: () => { sourceGroupID = null; load(); }
-      }];
+      const items = [
+        { title: 'Tracked satellites', checked: sourceKey === 'tracked', handler: () => { sourceKey = 'tracked'; load(); } },
+        { title: '★ My list', checked: sourceKey === 'mine', handler: () => { sourceKey = 'mine'; load(); } }
+      ];
       for (const group of Store.groups) {
-        items.push({ title: group.name, checked: sourceGroupID === group.id, handler: () => { sourceGroupID = group.id; load(); } });
+        items.push({ title: group.name, checked: sourceKey === group.id, handler: () => { sourceKey = group.id; load(); } });
       }
       menuSheet('Passes of', items);
     });

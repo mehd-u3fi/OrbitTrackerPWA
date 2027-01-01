@@ -54,6 +54,12 @@ SatNOGS directly.
 
 `.github/workflows/pages.yml` publishes the static app to GitHub Pages on every push to `main`:
 it copies the app files to `dist/` (without the Dockerfile or server) and deploys that artifact.
+
+GitHub Pages must be switched on once for the repository: Settings → Pages → Build and deployment →
+Source: GitHub Actions. A workflow cannot enable Pages by itself with the default `GITHUB_TOKEN`.
+On the GitHub Free plan Pages is only available to public repositories; private repositories need
+GitHub Pro or higher.
+
 The published copy has no server, so SatNOGS catalogue records, transmitters and observations do
 not load there; CelesTrak resync, weather, passes, the globe, sky views, pointing and the log all
 work from the bundled seeds and static files.

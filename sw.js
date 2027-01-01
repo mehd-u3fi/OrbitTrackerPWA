@@ -51,7 +51,7 @@ self.addEventListener('fetch', (event) => {
 
   // Bundled assets and seed data: cache first, filling in on demand.
   if (url.origin === self.location.origin) {
-    const isAsset = url.pathname.startsWith('/assets/') || /[.](tle|jpg|jpeg|png|svg|ico)$/i.test(url.pathname);
+    const isAsset = url.pathname.includes('/assets/') || /[.](tle|jpg|jpeg|png|svg|ico)$/i.test(url.pathname);
     if (isAsset) {
       event.respondWith(
         caches.match(request, { ignoreSearch: true }).then((cached) => cached || fetch(request).then((response) => {

@@ -54,6 +54,7 @@ SatNOGS directly.
 
 `.github/workflows/pages.yml` publishes the static app to GitHub Pages on every push to `main`:
 it copies the app files to `dist/` (without the Dockerfile or server) and deploys that artifact.
+The published app is at https://mehd-u3fi.github.io/OrbitTrackerPWA/.
 
 GitHub Pages must be switched on once for the repository: Settings → Pages → Build and deployment →
 Source: GitHub Actions. A workflow cannot enable Pages by itself with the default `GITHUB_TOKEN`.

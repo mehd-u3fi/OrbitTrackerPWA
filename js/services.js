@@ -136,6 +136,22 @@ export async function fetchCelestrak(group) {
 // SatNOGS API responses carry no CORS headers, so the browser reads them
 // through the app's own /api/satnogs proxy and falls back to a direct request
 // when the files are hosted without the server.
+let satnogsProxyMissing = false;
+let satnogsDirectBlocked = false;
+
+async function satnogsFetch(url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    return await fetch(url, {
+      headers: { Accept: 'application/json, text/plain, */*' },
+      signal: controller.signal
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function satnogsText(source, path, params = {}) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
@@ -147,23 +163,40 @@ async function satnogsText(source, path, params = {}) {
     `api/satnogs/${source}/${path}${suffix}`,
     `https://${host}/api/${path}${suffix}`
   ];
+  if (satnogsProxyMissing && satnogsDirectBlocked) {
+    throw new Error('SatNOGS could not be reached — this copy may be running without its server.');
+  }
   let failure = null;
   for (const url of candidates) {
     const viaProxy = url.startsWith('api/');
+    if (viaProxy && satnogsProxyMissing) continue;
+    if (!viaProxy && satnogsDirectBlocked) continue;
+    let response = null;
     try {
-      const response = await fetch(url, { headers: { Accept: 'application/json, text/plain, */*' } });
-      if (!response.ok) {
-        failure = new Error(`SatNOGS answered with status ${response.status}. Try again later.`);
-        if (viaProxy && (response.status === 404 || response.status === 405)) continue;
-        throw failure;
-      }
-      const text = await response.text();
-      const type = response.headers.get('content-type') || '';
-      if (viaProxy && (type.includes('text/html') || text.trim().startsWith('<'))) continue;
-      return text;
+      response = await satnogsFetch(url);
     } catch (error) {
       failure = error;
+      if (!viaProxy) satnogsDirectBlocked = true;
+      continue;
     }
+    if (!response.ok) {
+      failure = new Error(`SatNOGS answered with status ${response.status}. Try again later.`);
+      if (viaProxy && (response.status === 404 || response.status === 405)) {
+        satnogsProxyMissing = true;
+        continue;
+      }
+      throw failure;
+    }
+    const text = await response.text();
+    const type = response.headers.get('content-type') || '';
+    if (viaProxy && (type.includes('text/html') || text.trim().startsWith('<'))) {
+      satnogsProxyMissing = true;
+      continue;
+    }
+    return text;
+  }
+  if (satnogsProxyMissing && satnogsDirectBlocked) {
+    throw new Error('SatNOGS could not be reached — this copy may be running without its server.');
   }
   throw failure || new Error('SatNOGS could not be reached. Try again later.');
 }
